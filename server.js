@@ -1,127 +1,93 @@
 const express = require('express');
 const { YoutubeTranscript } = require('youtube-transcript');
 const path = require('path');
+const { extractVideoId, isValidLanguage } = require('./lib/video');
+const TranscriptCache = require('./lib/transcript-cache');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const cache = new TranscriptCache({
+  maxEntries: 100,
+  maxBytes: 10 * 1024 * 1024,
+  ttlMs: 1000 * 60 * 60
+});
 
-// Simple in-memory cache
-const cache = new Map();
-const CACHE_DURATION = 1000 * 60 * 60; // 1 hour
-
-// Serve static files from public directory
-app.use(express.static('public'));
-
-// Extract video ID from various YouTube URL formats
-function extractVideoId(url) {
-  const patterns = [
-    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/|youtube\.com\/shorts\/)([^&\n?#]+)/,
-    /^([a-zA-Z0-9_-]{11})$/  // Direct video ID
-  ];
-
-  for (const pattern of patterns) {
-    const match = url.match(pattern);
-    if (match && match[1]) {
-      return match[1];
-    }
-  }
-
-  return null;
-}
+app.disable('x-powered-by');
+app.use(express.static(path.join(__dirname, 'public')));
 
 // API endpoint to fetch transcript
 app.get('/api/transcript', async (req, res) => {
+  const { url, lang } = req.query;
+
+  if (typeof url !== 'string' || !url.trim()) {
+    return res.status(400).json({ error: 'Provide one YouTube URL or video ID.' });
+  }
+  if (url.length > 2048) {
+    return res.status(400).json({ error: 'The YouTube URL is too long.' });
+  }
+  if (lang !== undefined && !isValidLanguage(lang)) {
+    return res.status(400).json({ error: 'Language must be a valid language code, such as en or en-US.' });
+  }
+
+  const videoId = extractVideoId(url);
+  if (!videoId) {
+    return res.status(400).json({ error: 'Provide a valid YouTube URL or 11-character video ID.' });
+  }
+
+  const cacheKey = `${videoId}_${lang || 'default'}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    return res.json(cached);
+  }
+
   try {
-    const { url, lang } = req.query;
-
-    if (!url) {
-      return res.status(400).json({ error: 'Missing URL parameter' });
-    }
-
-    const videoId = extractVideoId(url);
-    if (!videoId) {
-      return res.status(400).json({ error: 'Invalid YouTube URL. Please provide a valid YouTube video URL or video ID.' });
-    }
-
-    // Check cache
-    const cacheKey = `${videoId}_${lang || 'default'}`;
-    const cached = cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
-      console.log(`Cache hit for ${cacheKey}`);
-      return res.json(cached.data);
-    }
-
-    // Fetch transcript
-    console.log(`Fetching transcript for video ID: ${videoId}${lang ? ` (lang: ${lang})` : ''}`);
-
     const options = lang ? { lang } : {};
     const transcript = await YoutubeTranscript.fetchTranscript(videoId, options);
 
-    if (!transcript || transcript.length === 0) {
+    if (!Array.isArray(transcript) || transcript.length === 0) {
       return res.status(404).json({
         error: 'No transcript found for this video. The video may not have captions available.'
       });
     }
 
-    // Format response
     const response = {
       videoId,
       language: lang || 'auto',
       segments: transcript.map(segment => ({
         text: segment.text,
-        start: segment.offset / 1000, // Convert to seconds
+        start: segment.offset / 1000,
         duration: segment.duration / 1000
       }))
     };
 
-    // Store in cache
-    cache.set(cacheKey, {
-      data: response,
-      timestamp: Date.now()
-    });
-
-    res.json(response);
-
+    cache.set(cacheKey, response);
+    return res.json(response);
   } catch (error) {
+    const message = error instanceof Error ? error.message : '';
     console.error('Error fetching transcript:', error);
 
-    // Handle specific error cases
-    if (error.message.includes('Could not find captions')) {
+    if (/could not find captions|no captions/i.test(message)) {
       return res.status(404).json({
-        error: 'No captions available for this video. The video may not have transcripts enabled.'
+        error: 'No captions are available for this video.'
       });
     }
 
-    if (error.message.includes('Video unavailable') || error.message.includes('private')) {
+    if (/video unavailable|private/i.test(message)) {
       return res.status(403).json({
         error: 'This video is unavailable or private. Please check the URL and try again.'
       });
     }
 
-    if (error.message.includes('Invalid video id')) {
-      return res.status(400).json({
-        error: 'Invalid video ID. Please check the YouTube URL.'
-      });
-    }
-
-    res.status(500).json({
-      error: 'Failed to fetch transcript. Please try again later.',
-      details: error.message
+    return res.status(500).json({
+      error: 'Failed to fetch transcript. Please try again later.'
     });
   }
 });
 
-// Clear old cache entries periodically
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, value] of cache.entries()) {
-    if (now - value.timestamp > CACHE_DURATION) {
-      cache.delete(key);
-      console.log(`Cleared cache for ${key}`);
-    }
-  }
-}, CACHE_DURATION);
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`TranscriptLab server running at http://localhost:${PORT}`);
+  });
+}
 
-app.listen(PORT, () => {
-  console.log(`TranscriptLab server running at http://localhost:${PORT}`);
-});
+module.exports = { app, cache };

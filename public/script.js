@@ -5,6 +5,7 @@ let currentVideoId = null;
 let currentTranscript = [];
 let player = null;
 let playerReady = false;
+let pendingVideoId = null;
 let isSelectMode = false;
 let selectedItems = new Set();
 let deletedIndices = new Set();
@@ -48,14 +49,27 @@ themeToggle.addEventListener('click', function () {
 // ── YouTube IFrame API ──────────────────────────────
 window.onYouTubeIframeAPIReady = function () {
   console.log('YouTube IFrame API ready');
+  if (pendingVideoId) {
+    createPlayer(pendingVideoId);
+  }
 };
 
 function createPlayer(videoId) {
-  if (player) {
-    player.loadVideoById(videoId);
+  if (!window.YT || !window.YT.Player) {
+    pendingVideoId = videoId;
     return;
   }
 
+  if (player) {
+    if (playerReady) {
+      player.loadVideoById(videoId);
+    } else {
+      pendingVideoId = videoId;
+    }
+    return;
+  }
+
+  const initialVideoId = videoId;
   player = new YT.Player('player', {
     videoId: videoId,
     playerVars: {
@@ -66,6 +80,10 @@ function createPlayer(videoId) {
     events: {
       onReady: function () {
         playerReady = true;
+        if (pendingVideoId && pendingVideoId !== initialVideoId) {
+          player.loadVideoById(pendingVideoId);
+        }
+        pendingVideoId = null;
         startTimeUpdater();
       },
       onStateChange: function (event) {
@@ -150,7 +168,7 @@ function renderTranscript(filter = '') {
         return '';
       }
 
-      const text = segment.text;
+      const text = segment.text == null ? '' : String(segment.text);
       const matchesFilter = !filter || text.toLowerCase().includes(lowerFilter);
 
       if (!matchesFilter) {
@@ -158,7 +176,7 @@ function renderTranscript(filter = '') {
       }
 
       const timestamp = formatTime(segment.start);
-      const displayText = filter ? highlightText(text, filter) : text;
+      const displayText = filter ? highlightText(text, filter) : escapeHtml(text);
       const selectedClass = selectedItems.has(index) ? 'selected' : '';
 
       const timestampHTML = showTimestamps
@@ -274,15 +292,6 @@ clearSearch.addEventListener('click', function () {
   renderTranscript();
   clearSearch.classList.add('hidden');
 });
-
-function highlightText(text, query) {
-  const regex = new RegExp(`(${escapeRegex(query)})`, 'gi');
-  return text.replace(regex, '<mark>$1</mark>');
-}
-
-function escapeRegex(string) {
-  return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 // ── Copy & Download ─────────────────────────────────
 copyBtn.addEventListener('click', function () {

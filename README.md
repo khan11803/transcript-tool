@@ -37,6 +37,11 @@ http://localhost:3000
 
 4. Click "Get Transcript"
 
+Run the automated checks with:
+```bash
+npm test
+```
+
 ## Tech Stack
 
 **Backend:**
@@ -57,7 +62,12 @@ Fetch the transcript for a YouTube video.
 
 **Query Parameters:**
 - `url` (required): YouTube video URL or video ID
-- `lang` (optional): Language code for captions (e.g., 'en', 'es')
+- `lang` (optional): Language code for captions (e.g., `en`, `pt-BR`)
+
+The API accepts supported YouTube watch, shorts, embed, live, and `youtu.be`
+URLs, or an 11-character video ID. Transcript text is treated as untrusted input
+in the browser, and the server keeps a one-hour cache bounded to 100 entries and
+10 MB.
 
 **Response:**
 ```json
@@ -77,7 +87,7 @@ Fetch the transcript for a YouTube video.
 **Error Response:**
 ```json
 {
-  "error": "No captions available for this video."
+  "error": "No captions are available for this video."
 }
 ```
 
